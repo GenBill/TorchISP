@@ -117,6 +117,38 @@ save_image(rgb_img2, 'outputs/lsdir_1000_output.png')
 
 ```
 
+## 2x Super-Resolution + Inverse ISP (`SR2xInvISP`)
+
+For small or high-frequency RGB images where direct 1x inverse ISP suffers from Bayer aliasing or resolution limits, `SR2xInvISP` runs 2x RGB super-resolution followed by brightness/clip alignment and RAW inverse ISP:
+
+1. **2x Super-Resolution**: pure-PyTorch `HAT` (`load_hat_sr2x` + feathered `tiled_sr2x`), any custom 2x SR callable/module, or `sr_mode="bicubic"`.
+2. **Low-Frequency Alignment & 0/255 Clip Restoration (`align_mode="lowf"`)**: aligns only the low-frequency residual (`sigma=1.5`) so SR high-frequency details are preserved, and restores exact 0/255 plateaus across 2x2 child blocks (POCS exact area alignment is also available via `align_mode="area"`).
+3. **RAW Inverse ISP**: runs `InvISP` on the aligned 2x RGB to produce 2x RGGB RAW `(B, 4, H, W)` (Bayer `2H x 2W`), with optional exact 2x->1x RGGB downsampling (`downsample_1x=True` / `downsample_rggb_2x`) and chroma-error-masked 1x hybrid blending (`invert_hybrid_1x`).
+
+```python
+import torch.nn as nn
+from torchisp import ISP, InvISP, SR2xInvISP
+from torchisp.dataloader import RGBLoader, save_raw4_as_bayer
+
+device = 'cuda'
+rgb_img = RGBLoader()('rawdata/lsdir_1000.png').to(device)
+
+isp = ISP(device=device, whitelevel=65535, blacklevel=4096)
+isp.r_gain, isp.b_gain = 2.0, 2.0
+
+inv_isp = InvISP(
+    nn.L1Loss(), isp, device=device,
+    lr=2.5e-3, nb_iter=40, eps_iter=10.0,
+    whitelevel=65535, blacklevel=4096,
+    param_space='linear', fallback_nb_iter=0,
+)
+
+# With HAT 2x weights (or pass sr_model=... / sr_mode='bicubic')
+sr_inv = SR2xInvISP(inv_isp, hat_weights_path='path/to/HAT_SRx2.pth', align_mode='lowf')
+raw4_2x, sr_rgb = sr_inv(rgb_img, return_sr_rgb=True)
+save_raw4_as_bayer(raw4_2x, 'outputs/lsdir_1000_sr2x.raw')
+```
+
 
 ## Reference  
 Madry et al., "Towards Deep Learning Models Resistant to Adversarial Attacks," International Conference on Learning Representations (ICLR), 2018.

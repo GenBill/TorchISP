@@ -118,6 +118,38 @@ save_image(rgb_img2, 'outputs/lsdir_1000_output.png')
 
 ```
 
+## 2x 超分 + 逆向 ISP (`SR2xInvISP`)
+
+针对小尺寸图像或细周期高频纹理（直接 1x 反演容易触发 Bayer 混叠或分辨率不足），`SR2xInvISP` 提供“先 2x RGB 超分与亮度/截顶对齐，再运行 RAW InvISP”的一体化流程：
+
+1. **2x 超分**：内置纯 PyTorch `HAT` 结构（`load_hat_sr2x` + 羽化分块推理 `tiled_sr2x`，无额外依赖），也支持传入任意自定义 2x 超分模型或 `sr_mode="bicubic"`。
+2. **低频对齐与 0/255 截顶恢复（`align_mode="lowf"`）**：仅对齐低频亮度残差（`sigma=1.5`），保留超分高频细节，并将原图 0/255 像素对应的 2x2 子像素精确恢复为 0/255（亦提供 `align_mode="area"` 精确面积 POCS 对齐）。
+3. **RAW 逆向 ISP**：在对齐后的 2x RGB 上运行 `InvISP` 输出 2x RGGB RAW `(B, 4, H, W)`（Bayer `2H x 2W`）；同时支持等权 4x4 同色下采样回 1x RAW（`downsample_1x=True` / `downsample_rggb_2x`）以及按色度误差掩码与 1x RAW 混合（`invert_hybrid_1x`）。
+
+```python
+import torch.nn as nn
+from torchisp import ISP, InvISP, SR2xInvISP
+from torchisp.dataloader import RGBLoader, save_raw4_as_bayer
+
+device = 'cuda'
+rgb_img = RGBLoader()('rawdata/lsdir_1000.png').to(device)
+
+isp = ISP(device=device, whitelevel=65535, blacklevel=4096)
+isp.r_gain, isp.b_gain = 2.0, 2.0
+
+inv_isp = InvISP(
+    nn.L1Loss(), isp, device=device,
+    lr=2.5e-3, nb_iter=40, eps_iter=10.0,
+    whitelevel=65535, blacklevel=4096,
+    param_space='linear', fallback_nb_iter=0,
+)
+
+# 传入 HAT 2x 权重（也可传自定义 sr_model=... 或 sr_mode='bicubic'）
+sr_inv = SR2xInvISP(inv_isp, hat_weights_path='path/to/HAT_SRx2.pth', align_mode='lowf')
+raw4_2x, sr_rgb = sr_inv(rgb_img, return_sr_rgb=True)
+save_raw4_as_bayer(raw4_2x, 'outputs/lsdir_1000_sr2x.raw')
+```
+
 
 ## Reference  
 Madry et al., "Towards Deep Learning Models Resistant to Adversarial Attacks," International Conference on Learning Representations (ICLR), 2018.
